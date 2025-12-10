@@ -73,7 +73,7 @@ This extension currently has no configurable settings.
 
 ## Release Notes
 
-### 0.0.1
+### 0.0.3
 
 - Initial release
 - Support for single `use` statements

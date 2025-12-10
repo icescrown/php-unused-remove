@@ -2,7 +2,7 @@
   "name": "php-unused-remove",
   "displayName": "PHP Unused Remove",
   "description": "A VSCode extension to remove unused imports in PHP files",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "publisher": "icescrown",
   "engines": {
     "vscode": "^1.106.1"
@@ -80,12 +80,18 @@
         },
         "php-unused-remove.showDiagnostics": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "description": "Show diagnostics warnings for unused imports"
+        },
+        "php-unused-remove.diagnosticSeverity": {
+          "type": "string",
+          "default": "Information",
+          "enum": ["Warning", "Information", "Hint"],
+          "description": "Diagnostic severity level for unused imports"
         },
         "php-unused-remove.showNotifications": {
           "type": "boolean",
-          "default": true,
+          "default": false,
           "description": "Show notification messages when removing unused imports"
         }
       }

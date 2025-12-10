@@ -17,47 +17,38 @@ export class PHPParser {
         const useStatements: UseStatement[] = [];
         const text = document.getText();
         
-        // 匹配use语句的正则表达式
+        // 使用正则表达式匹配所有use语句
         const useRegex = /use\s+([\w\\]+)(?:\s+as\s+([\w]+))?\s*;|use\s+([\w\\]+)\s*\{\s*([\w\\,\s]+)\s*\}\s*;/g;
         let match: RegExpExecArray | null;
         
         while ((match = useRegex.exec(text)) !== null) {
-            if (match[1]) {
-                // 单个use语句，如：use Namespace\Class;
-                // 或：use Namespace\Class as Alias;
-                const className = match[1];
-                const alias = match[2] || className.split('\\').pop() || '';
-                const startPos = document.positionAt(match.index);
-                const endPos = document.positionAt(match.index + match[0].length);
-                
+            const [fullMatch, singleClassName, singleAlias, groupNamespace, groupClasses] = match;
+            const matchStart = match.index;
+            const matchEnd = matchStart + fullMatch.length;
+            const line = document.positionAt(matchStart).line;
+            
+            if (singleClassName) {
+                // 单个use语句
+                const alias = singleAlias || singleClassName.split('\\').pop() || '';
                 useStatements.push({
-                    line: startPos.line,
-                    start: match.index,
-                    end: match.index + match[0].length,
-                    fullText: match[0],
-                    className: className,
-                    alias: alias
+                    line,
+                    start: matchStart,
+                    end: matchEnd,
+                    fullText: fullMatch,
+                    className: singleClassName,
+                    alias
                 });
-            } else if (match[3] && match[4]) {
-                // 分组use语句，如：use Namespace\{Class1, Class2};
-                const namespacePrefix = match[3];
-                const classList = match[4].split(',').map(c => c.trim());
-                const startPos = document.positionAt(match.index);
-                
-                // 保存match的值到局部变量，避免TypeScript null检查错误
-                const currentMatch = match;
-                
+            } else if (groupNamespace && groupClasses) {
+                // 分组use语句
+                const classList = groupClasses.split(',').map(c => c.trim());
                 classList.forEach(className => {
-                    const fullClassName = `${namespacePrefix}\${className}`;
-                    const alias = className.split('\\').pop() || '';
-                    
                     useStatements.push({
-                        line: startPos.line,
-                        start: currentMatch.index,
-                        end: currentMatch.index + currentMatch[0].length,
-                        fullText: currentMatch[0],
-                        className: fullClassName,
-                        alias: alias
+                        line,
+                        start: matchStart,
+                        end: matchEnd,
+                        fullText: fullMatch,
+                        className: `${groupNamespace}\\${className}`,
+                        alias: className
                     });
                 });
             }
@@ -73,13 +64,11 @@ export class PHPParser {
         const text = document.getText();
         
         // 排除use语句本身
-        const useRegex = /use\s+[\w\\]+(?:\s+as\s+[\w]+)?\s*;|use\s+[\w\\]+\s*\{\s*[\w\\,\s]+\s*\}\s*;/g;
+        const useRegex = /use\s+([\w\\]+)(?:\s+as\s+([\w]+))?\s*;|use\s+([\w\\]+)\s*\{\s*([\w\\,\s]+)\s*\}\s*;/g;
         const textWithoutUse = text.replace(useRegex, '');
         
-        // 检查类名是否被使用
-        // 匹配类名作为标识符，前面可以是空格、括号、->、::等
-        const classUseRegex = new RegExp(`\\b${alias}\\b`, 'g');
-        return classUseRegex.test(textWithoutUse);
+        // 使用includes检查，简单可靠
+        return textWithoutUse.includes(alias);
     }
     
     /**
@@ -88,10 +77,17 @@ export class PHPParser {
     static getUnusedUseStatements(document: vscode.TextDocument): UseStatement[] {
         const allUseStatements = this.parseUseStatements(document);
         const unusedUseStatements: UseStatement[] = [];
+        const processedStatements = new Set<string>();
         
+        // 遍历所有use语句，找出未使用的
         allUseStatements.forEach(useStmt => {
+            // 检查该use语句是否被使用
             if (!this.isClassUsed(document, useStmt.alias)) {
-                unusedUseStatements.push(useStmt);
+                // 检查是否已经添加过该完整use语句
+                if (!processedStatements.has(useStmt.fullText)) {
+                    unusedUseStatements.push(useStmt);
+                    processedStatements.add(useStmt.fullText);
+                }
             }
         });
         

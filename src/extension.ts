@@ -1,13 +1,10 @@
-// The module 'vscode' contains the VS Code extensibility API
-// Import the module and reference it with the alias vscode in your code below
 import * as vscode from 'vscode';
 import { PHPParser, UseStatement } from './phpParser';
 
-// 诊断集合，用于存储和管理诊断信息
 let diagnosticCollection: vscode.DiagnosticCollection;
 
 /**
- * 获取当前配置
+ * 获取配置
  */
 function getConfiguration() {
 	return vscode.workspace.getConfiguration('php-unused-remove');
@@ -34,6 +31,14 @@ function isNotificationsEnabled() {
 	return getConfiguration().get<boolean>('showNotifications', true);
 }
 
+/**
+ * 获取诊断严重程度
+ */
+function getDiagnosticSeverity() {
+	const severity = getConfiguration().get<string>('diagnosticSeverity', 'Information');
+	return vscode.DiagnosticSeverity[severity as keyof typeof vscode.DiagnosticSeverity] || vscode.DiagnosticSeverity.Information;
+}
+
 // This method is called when your extension is activated
 // Your extension is activated the very first time the command is executed
 export function activate(context: vscode.ExtensionContext) {
@@ -45,18 +50,6 @@ export function activate(context: vscode.ExtensionContext) {
 	// 创建诊断集合
 	diagnosticCollection = vscode.languages.createDiagnosticCollection('php-unused-remove');
 	
-	// 监听配置变化
-	const configChangeSubscription = vscode.workspace.onDidChangeConfiguration(e => {
-		if (e.affectsConfiguration('php-unused-remove')) {
-			// 更新当前已打开的PHP文件的诊断
-			vscode.workspace.textDocuments.forEach(doc => {
-				if (doc.languageId === 'php') {
-					updateDiagnostics(doc);
-				}
-			});
-		}
-	});
-
 	// 注册删除未使用引用的命令
 	const disposable = vscode.commands.registerCommand('php-unused-remove.removeUnusedImports', () => {
 		// 获取当前活动编辑器
@@ -79,9 +72,14 @@ export function activate(context: vscode.ExtensionContext) {
 	// 注册Code Action提供者
 	const codeActionProvider = vscode.languages.registerCodeActionsProvider('php', {
 		provideCodeActions(document: vscode.TextDocument, range: vscode.Range | vscode.Selection, context: vscode.CodeActionContext) {
-			// 检查是否有我们的诊断
-			const ourDiagnostics = context.diagnostics.filter(diag => diag.source === 'php-unused-remove');
-			if (ourDiagnostics.length === 0) {
+			// 检查是否启用了自动检测
+			if (!isAutoDetectEnabled()) {
+				return [];
+			}
+
+			// 直接检查是否有未使用的use语句，不依赖于诊断显示设置
+			const unusedUseStatements = PHPParser.getUnusedUseStatements(document);
+			if (unusedUseStatements.length === 0) {
 				return [];
 			}
 
@@ -94,7 +92,6 @@ export function activate(context: vscode.ExtensionContext) {
 				command: 'php-unused-remove.removeUnusedImports',
 				title: 'Remove unused imports'
 			};
-			quickFixAction.diagnostics = ourDiagnostics;
 			actions.push(quickFixAction);
 
 			// 2. 修复所有（全局问题）
@@ -103,7 +100,6 @@ export function activate(context: vscode.ExtensionContext) {
 				command: 'php-unused-remove.removeUnusedImports',
 				title: 'Remove all unused imports'
 			};
-			fixAllAction.diagnostics = ourDiagnostics;
 			actions.push(fixAllAction);
 
 			// 3. 源操作（Source Action）
@@ -112,7 +108,6 @@ export function activate(context: vscode.ExtensionContext) {
 				command: 'php-unused-remove.removeUnusedImports',
 				title: 'Remove unused imports'
 			};
-			sourceAction.diagnostics = ourDiagnostics;
 			actions.push(sourceAction);
 
 			return actions;
@@ -129,6 +124,18 @@ export function activate(context: vscode.ExtensionContext) {
 	const didOpenSubscription = vscode.workspace.onDidOpenTextDocument(updateDiagnostics);
 	const didSaveSubscription = vscode.workspace.onDidSaveTextDocument(updateDiagnostics);
 	const didChangeSubscription = vscode.workspace.onDidChangeTextDocument(e => updateDiagnostics(e.document));
+
+	// 监听配置变化
+	const configChangeSubscription = vscode.workspace.onDidChangeConfiguration(e => {
+		if (e.affectsConfiguration('php-unused-remove')) {
+			// 更新所有已打开的PHP文件的诊断
+			vscode.workspace.textDocuments.forEach(doc => {
+				if (doc.languageId === 'php') {
+					updateDiagnostics(doc);
+				}
+			});
+		}
+	});
 
 	// 更新当前已打开的PHP文件的诊断
 	vscode.workspace.textDocuments.forEach(doc => {
@@ -152,8 +159,9 @@ export function activate(context: vscode.ExtensionContext) {
 /**
  * 删除未使用的引用
  */
-function removeUnusedImports(editor: vscode.TextEditor): void {
-	// 获取未使用的use语句
+function removeUnusedImports(editor: vscode.TextEditor) {
+	// 获取所有use语句和未使用的use语句
+	const allUseStatements = PHPParser.parseUseStatements(editor.document);
 	const unusedUseStatements = PHPParser.getUnusedUseStatements(editor.document);
 	
 	if (unusedUseStatements.length === 0) {
@@ -164,26 +172,75 @@ function removeUnusedImports(editor: vscode.TextEditor): void {
 		return;
 	}
 
-	// 按行号倒序排列，确保删除时不会影响后续行的位置
-	const sortedUseStatements = unusedUseStatements.sort((a, b) => b.line - a.line);
-
 	// 执行编辑操作
 	editor.edit(editBuilder => {
-		// 记录已处理的use语句范围，避免重复删除
-		const processedRanges = new Set<string>();
+		// 1. 收集所有要删除的use语句
+		const useStmtToDelete = new Set<string>();
+		unusedUseStatements.forEach(useStmt => {
+			useStmtToDelete.add(useStmt.className);
+		});
 
-		sortedUseStatements.forEach(useStmt => {
-			const rangeKey = `${useStmt.start}-${useStmt.end}`;
-			if (processedRanges.has(rangeKey)) {
+		// 2. 遍历所有use语句，按行号倒序处理，确保删除时不会影响后续行的位置
+		const linesToProcess = new Set<number>();
+		allUseStatements.forEach(useStmt => {
+			linesToProcess.add(useStmt.line);
+		});
+
+		// 按行号倒序处理
+		const sortedLines = Array.from(linesToProcess).sort((a, b) => b - a);
+
+		// 3. 处理每一行的use语句
+		sortedLines.forEach(lineNum => {
+			// 获取当前行的所有use语句
+			const lineUseStatements = allUseStatements.filter(useStmt => useStmt.line === lineNum);
+			if (lineUseStatements.length === 0) {
 				return;
 			}
 
-			// 获取完整的行范围，包括换行符
-			const lineStart = editor.document.positionAt(useStmt.start);
-			const line = editor.document.lineAt(lineStart.line);
-			// 使用rangeIncludingLineBreak确保删除整行（包括换行符）
-			editBuilder.delete(line.rangeIncludingLineBreak);
-			processedRanges.add(rangeKey);
+			// 获取当前行的内容
+			const line = editor.document.lineAt(lineNum);
+			const lineText = line.text;
+
+			// 检查是否是分组use语句
+			if (lineText.includes('{') && lineText.includes('}')) {
+				// 处理分组use语句
+				const groupMatch = lineText.match(/use\s+([\w\\]+)\s*\{\s*([\w\\,\s]+)\s*\}\s*;/);
+				if (groupMatch) {
+					const [, namespacePrefix, classListStr] = groupMatch;
+					const classList = classListStr.split(',').map(c => c.trim());
+
+					// 筛选出已使用的类
+					const usedClasses = classList.filter(className => {
+						const fullClassName = `${namespacePrefix}\\${className}`;
+						return !useStmtToDelete.has(fullClassName);
+					});
+
+					if (usedClasses.length === 0) {
+						// 如果没有使用的类，删除整行
+						editBuilder.delete(line.rangeIncludingLineBreak);
+					} else if (usedClasses.length === 1) {
+						// 如果只剩一个类，转换为单个use语句
+						const className = usedClasses[0];
+						const newUseStatement = `use ${namespacePrefix}${className.includes('\\') ? '' : '\\'}${className};`;
+						editBuilder.replace(line.range, newUseStatement);
+					} else {
+						// 如果还有多个类，保留分组语法
+						const newUseStatement = `use ${namespacePrefix}\{${usedClasses.join(', ')}\};`;
+						editBuilder.replace(line.range, newUseStatement);
+					}
+				} else {
+					// 正则匹配失败，尝试手动处理
+					// 简单处理：删除整行
+					editBuilder.delete(line.rangeIncludingLineBreak);
+				}
+			} else {
+				// 处理单个use语句
+				const singleUseStmt = lineUseStatements[0];
+				if (singleUseStmt && useStmtToDelete.has(singleUseStmt.className)) {
+					// 删除未使用的单个use语句
+					editBuilder.delete(line.rangeIncludingLineBreak);
+				}
+			}
 		});
 	}).then(success => {
 		if (success) {
@@ -205,7 +262,7 @@ function removeUnusedImports(editor: vscode.TextEditor): void {
 /**
  * 更新诊断信息
  */
-function updateDiagnostics(document: vscode.TextDocument): void {
+function updateDiagnostics(document: vscode.TextDocument) {
 	// 只处理PHP文件
 	if (document.languageId !== 'php') {
 		return;
@@ -237,7 +294,7 @@ function updateDiagnostics(document: vscode.TextDocument): void {
 		const diagnostic = new vscode.Diagnostic(
 			range,
 			`Unused import: ${useStmt.className}`,
-			vscode.DiagnosticSeverity.Warning
+			getDiagnosticSeverity()
 		);
 		// 设置诊断源，确保与package.json中的配置匹配
 		diagnostic.source = 'php-unused-remove';
