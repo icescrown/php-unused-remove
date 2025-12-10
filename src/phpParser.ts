@@ -16,41 +16,64 @@ export class PHPParser {
     static parseUseStatements(document: vscode.TextDocument): UseStatement[] {
         const useStatements: UseStatement[] = [];
         const text = document.getText();
+        const lines = text.split('\n');
         
-        // 使用正则表达式匹配所有use语句
-        const useRegex = /use\s+([\w\\]+)(?:\s+as\s+([\w]+))?\s*;|use\s+([\w\\]+)\s*\{\s*([\w\\,\s]+)\s*\}\s*;/g;
-        let match: RegExpExecArray | null;
-        
-        while ((match = useRegex.exec(text)) !== null) {
-            const [fullMatch, singleClassName, singleAlias, groupNamespace, groupClasses] = match;
-            const matchStart = match.index;
-            const matchEnd = matchStart + fullMatch.length;
-            const line = document.positionAt(matchStart).line;
+        for (let lineNum = 0; lineNum < lines.length; lineNum++) {
+            const line = lines[lineNum];
             
-            if (singleClassName) {
-                // 单个use语句
-                const alias = singleAlias || singleClassName.split('\\').pop() || '';
+            // 匹配普通use语句，使用正确转义的正则表达式
+            const singleUseRegex = /^\s*use\s+([\w\\]+)(?:\s+as\s+([\w]+))?\s*;/;
+            const singleMatch = line.match(singleUseRegex);
+            if (singleMatch) {
+                const className = singleMatch[1];
+                const alias = singleMatch[2];
+                const fullText = singleMatch[0];
+                const start = text.indexOf(fullText);
+                const end = start + fullText.length;
+                
+                // 提取别名，正确处理反斜杠
+                const classAlias = alias || className.split('\\').pop() || className;
+                
                 useStatements.push({
-                    line,
-                    start: matchStart,
-                    end: matchEnd,
-                    fullText: fullMatch,
-                    className: singleClassName,
-                    alias
+                    line: lineNum,
+                    start,
+                    end,
+                    fullText,
+                    className,
+                    alias: classAlias
                 });
-            } else if (groupNamespace && groupClasses) {
-                // 分组use语句
-                const classList = groupClasses.split(',').map(c => c.trim());
-                classList.forEach(className => {
+                continue;
+            }
+            
+            // 匹配分组use语句，使用正确转义的正则表达式
+            const groupUseRegex = /^\s*use\s+([\w\\]+)\s*\{\s*([\w\\,\s]+)\s*\}\s*;/;
+            const groupMatch = line.match(groupUseRegex);
+            if (groupMatch) {
+                const namespace = groupMatch[1];
+                const classListStr = groupMatch[2];
+                const fullText = groupMatch[0];
+                const start = text.indexOf(fullText);
+                const end = start + fullText.length;
+                
+                // 解析类列表
+                const classList = classListStr.split(',').map(c => c.trim()).filter(c => c !== '');
+                
+                // 为每个类生成独立的use语句
+                for (const className of classList) {
+                    // 构建完整类名，正确处理反斜杠
+                    const fullClassName = `${namespace}\\${className}`;
+                    // 提取别名，正确处理反斜杠
+                    const classAlias = className.split('\\').pop() || className;
+                    
                     useStatements.push({
-                        line,
-                        start: matchStart,
-                        end: matchEnd,
-                        fullText: fullMatch,
-                        className: `${groupNamespace}\\${className}`,
-                        alias: className
+                        line: lineNum,
+                        start,
+                        end,
+                        fullText,
+                        className: fullClassName,
+                        alias: classAlias
                     });
-                });
+                }
             }
         }
         
@@ -63,11 +86,18 @@ export class PHPParser {
     static isClassUsed(document: vscode.TextDocument, alias: string): boolean {
         const text = document.getText();
         
-        // 排除use语句本身
-        const useRegex = /use\s+([\w\\]+)(?:\s+as\s+([\w]+))?\s*;|use\s+([\w\\]+)\s*\{\s*([\w\\,\s]+)\s*\}\s*;/g;
-        const textWithoutUse = text.replace(useRegex, '');
+        // 创建一个不包含use语句的文本副本
+        let textWithoutUse = text;
         
-        // 使用includes检查，简单可靠
+        // 移除普通use语句，使用正确转义的正则表达式
+        const singleUseRegex = /use\s+[\w\\]+(?:\s+as\s+[\w]+)?\s*;/g;
+        textWithoutUse = textWithoutUse.replace(singleUseRegex, '');
+        
+        // 移除分组use语句，使用正确转义的正则表达式
+        const groupUseRegex = /use\s+[\w\\]+\s*\{\s*[\w\\,\s]+\s*\}\s*;/g;
+        textWithoutUse = textWithoutUse.replace(groupUseRegex, '');
+        
+        // 检查别名是否在剩余文本中出现
         return textWithoutUse.includes(alias);
     }
     
@@ -77,19 +107,12 @@ export class PHPParser {
     static getUnusedUseStatements(document: vscode.TextDocument): UseStatement[] {
         const allUseStatements = this.parseUseStatements(document);
         const unusedUseStatements: UseStatement[] = [];
-        const processedStatements = new Set<string>();
         
-        // 遍历所有use语句，找出未使用的
-        allUseStatements.forEach(useStmt => {
-            // 检查该use语句是否被使用
-            if (!this.isClassUsed(document, useStmt.alias)) {
-                // 检查是否已经添加过该完整use语句
-                if (!processedStatements.has(useStmt.fullText)) {
-                    unusedUseStatements.push(useStmt);
-                    processedStatements.add(useStmt.fullText);
-                }
+        for (const stmt of allUseStatements) {
+            if (!this.isClassUsed(document, stmt.alias)) {
+                unusedUseStatements.push(stmt);
             }
-        });
+        }
         
         return unusedUseStatements;
     }

@@ -106,7 +106,7 @@ export function activate(context: vscode.ExtensionContext) {
 			const sourceAction = new vscode.CodeAction('Remove unused imports', vscode.CodeActionKind.SourceOrganizeImports);
 			sourceAction.command = {
 				command: 'php-unused-remove.removeUnusedImports',
-				title: 'Remove unused imports'
+				title: 'Remove all unused imports'
 			};
 			actions.push(sourceAction);
 
@@ -160,98 +160,84 @@ export function activate(context: vscode.ExtensionContext) {
  * 删除未使用的引用
  */
 function removeUnusedImports(editor: vscode.TextEditor) {
-	// 获取所有use语句和未使用的use语句
-	const allUseStatements = PHPParser.parseUseStatements(editor.document);
-	const unusedUseStatements = PHPParser.getUnusedUseStatements(editor.document);
+	const document = editor.document;
+	const unusedUseStatements = PHPParser.getUnusedUseStatements(document);
 	
 	if (unusedUseStatements.length === 0) {
-		// 检查是否启用了通知
 		if (isNotificationsEnabled()) {
 			vscode.window.showInformationMessage('No unused imports found!');
 		}
 		return;
 	}
 
+	// 收集所有未使用的类名
+	const unusedClasses = new Set<string>();
+	unusedUseStatements.forEach(stmt => {
+		unusedClasses.add(stmt.className);
+	});
+
 	// 执行编辑操作
 	editor.edit(editBuilder => {
-		// 1. 收集所有要删除的use语句
-		const useStmtToDelete = new Set<string>();
-		unusedUseStatements.forEach(useStmt => {
-			useStmtToDelete.add(useStmt.className);
-		});
-
-		// 2. 遍历所有use语句，按行号倒序处理，确保删除时不会影响后续行的位置
+		// 收集所有要处理的行，按行号倒序处理
 		const linesToProcess = new Set<number>();
-		allUseStatements.forEach(useStmt => {
-			linesToProcess.add(useStmt.line);
+		unusedUseStatements.forEach(stmt => {
+			linesToProcess.add(stmt.line);
 		});
 
-		// 按行号倒序处理
+		// 按行号倒序排序
 		const sortedLines = Array.from(linesToProcess).sort((a, b) => b - a);
 
-		// 3. 处理每一行的use语句
+		// 处理每一行
 		sortedLines.forEach(lineNum => {
-			// 获取当前行的所有use语句
-			const lineUseStatements = allUseStatements.filter(useStmt => useStmt.line === lineNum);
-			if (lineUseStatements.length === 0) {
-				return;
-			}
-
-			// 获取当前行的内容
-			const line = editor.document.lineAt(lineNum);
+			const line = document.lineAt(lineNum);
 			const lineText = line.text;
 
 			// 检查是否是分组use语句
 			if (lineText.includes('{') && lineText.includes('}')) {
 				// 处理分组use语句
-				const groupMatch = lineText.match(/use\s+([\w\\]+)\s*\{\s*([\w\\,\s]+)\s*\}\s*;/);
-				if (groupMatch) {
-					const [, namespacePrefix, classListStr] = groupMatch;
-					const classList = classListStr.split(',').map(c => c.trim());
+				const match = lineText.match(/^\s*use\s+([\w\\]+)\s*\{\s*([\w\\,\s]+)\s*\}\s*;/);
+				if (match) {
+					const namespace = match[1];
+					const classListStr = match[2];
+					const classList = classListStr.split(',').map(c => c.trim()).filter(c => c !== '');
 
 					// 筛选出已使用的类
 					const usedClasses = classList.filter(className => {
-						const fullClassName = `${namespacePrefix}\\${className}`;
-						return !useStmtToDelete.has(fullClassName);
+						const fullClassName = namespace + '\\' + className;
+						return !unusedClasses.has(fullClassName);
 					});
 
 					if (usedClasses.length === 0) {
-						// 如果没有使用的类，删除整行
+						// 删除整行
 						editBuilder.delete(line.rangeIncludingLineBreak);
-					} else if (usedClasses.length === 1) {
-						// 如果只剩一个类，转换为单个use语句
-						const className = usedClasses[0];
-						const newUseStatement = `use ${namespacePrefix}${className.includes('\\') ? '' : '\\'}${className};`;
-						editBuilder.replace(line.range, newUseStatement);
 					} else {
-						// 如果还有多个类，保留分组语法
-						const newUseStatement = `use ${namespacePrefix}\{${usedClasses.join(', ')}\};`;
-						editBuilder.replace(line.range, newUseStatement);
+						// 生成新的use语句，使用普通use语句格式
+						const newUseStmts = usedClasses.map(className => {
+							// 直接使用完整的命名空间和类名，避免重复添加反斜杠
+							return 'use ' + namespace + className + ';';
+						}).join('\n');
+						editBuilder.replace(line.range, newUseStmts);
 					}
-				} else {
-					// 正则匹配失败，尝试手动处理
-					// 简单处理：删除整行
-					editBuilder.delete(line.rangeIncludingLineBreak);
 				}
 			} else {
-				// 处理单个use语句
-				const singleUseStmt = lineUseStatements[0];
-				if (singleUseStmt && useStmtToDelete.has(singleUseStmt.className)) {
-					// 删除未使用的单个use语句
-					editBuilder.delete(line.rangeIncludingLineBreak);
+				// 处理普通use语句
+				const match = lineText.match(/^\s*use\s+([\w\\]+)(?:\s+as\s+([\w]+))?\s*;/);
+				if (match) {
+					const className = match[1];
+					if (unusedClasses.has(className)) {
+						// 删除整行
+						editBuilder.delete(line.rangeIncludingLineBreak);
+					}
 				}
 			}
 		});
 	}).then(success => {
 		if (success) {
-			// 检查是否启用了通知
 			if (isNotificationsEnabled()) {
 				vscode.window.showInformationMessage(`Removed ${unusedUseStatements.length} unused import(s)!`);
 			}
-			// 更新诊断信息
 			updateDiagnostics(editor.document);
 		} else {
-			// 检查是否启用了通知
 			if (isNotificationsEnabled()) {
 				vscode.window.showErrorMessage('Failed to remove unused imports!');
 			}
