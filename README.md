@@ -1,3 +1,5 @@
+### The project has been deprecated and migrated to the new project [php-use](https://github.com/icescrown/php-use)
+
 # PHP Unused Imports Remover
 
 A VSCode extension to remove unused imports in PHP files automatically.
